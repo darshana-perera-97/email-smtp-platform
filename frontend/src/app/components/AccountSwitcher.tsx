@@ -49,11 +49,11 @@ export function AccountSwitcher({ onAddAccount, accounts, onSelectAccount }: Acc
         <div className="w-8 h-8 bg-gradient-to-br from-slate-200 to-slate-300 rounded-full flex items-center justify-center text-slate-700 font-medium text-sm">
           {(selectedAccount?.email?.[0] || "+").toUpperCase()}
         </div>
-        <div className="flex-1 text-left">
-          <div className="text-sm font-medium text-gray-900">
+        <div className="flex-1 min-w-0 text-left">
+          <div className="truncate text-xs sm:text-sm font-medium text-gray-900">
             {selectedAccount?.name || "No connected email"}
           </div>
-          <div className="text-xs text-gray-600">
+          <div className="truncate text-[10px] sm:text-xs text-gray-600">
             {selectedAccount?.email || "Add an email to connect"}
           </div>
         </div>

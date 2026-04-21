@@ -24,6 +24,8 @@ import {
   Maximize2,
   Minimize2,
   Loader2,
+  Columns2,
+  List,
 } from "lucide-react";
 import { useNavigate } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
@@ -36,7 +38,9 @@ import { AccountSwitcher } from "./AccountSwitcher";
 import { CredentialSetup } from "./CredentialSetup";
 import { EmptyState } from "./EmptyState";
 import { AdBanner } from "./AdBanner";
+import { ImageWithFallback } from "./figma/ImageWithFallback";
 import { Email, type EmailAccount } from "../data/mockData";
+import smtpSetupRequiredIllustration from "../../assets/smtp-setup-required.svg";
 import {
   Dialog,
   DialogContent,
@@ -325,15 +329,13 @@ export function Dashboard() {
               status: "verified" as const,
               isPrimary: true,
             } satisfies ConnectedMailbox);
+          const primaryEmail = primary.address.trim().toLowerCase();
           const fromServer: ConnectedMailbox[] = data.credentials!
-            .filter(
-              (c) => c.email.trim().toLowerCase() !== owner.trim().toLowerCase(),
-            )
             .map((c) => ({
               id: c.id,
               address: c.email,
               status: c.status === "verified" ? "verified" : "pending",
-              isPrimary: false,
+              isPrimary: c.email.trim().toLowerCase() === primaryEmail,
               connection: {
                 email: c.email,
                 password: c.password,
@@ -352,7 +354,15 @@ export function Dashboard() {
               byEmail.set(key, m);
             }
           }
-          return [primary, ...byEmail.values()];
+          const mergedPrimary = byEmail.get(primaryEmail)
+            ? {
+                ...primary,
+                ...byEmail.get(primaryEmail),
+                isPrimary: true as const,
+              }
+            : primary;
+          byEmail.delete(primaryEmail);
+          return [mergedPrimary, ...byEmail.values()];
         });
       } catch {
         /* ignore */
@@ -393,9 +403,19 @@ export function Dashboard() {
     [visibleConnectedMailboxes],
   );
   const connectedSenderEmails = useMemo(
-    () => visibleConnectedMailboxes.map((mailbox) => mailbox.address.trim().toLowerCase()),
-    [visibleConnectedMailboxes],
+    () =>
+      sortedConnectedMailboxes
+        .filter(
+          (mailbox) =>
+            !!mailbox.connection?.smtpHost &&
+            !!mailbox.connection?.email &&
+            mailbox.status === "verified",
+        )
+        .map((mailbox) => mailbox.address.trim().toLowerCase())
+        .filter(Boolean),
+    [sortedConnectedMailboxes],
   );
+  const isSmtpConfigured = connectedSenderEmails.length > 0;
 
   const [addEmailOpen, setAddEmailOpen] = useState(false);
   const [addEmailError, setAddEmailError] = useState("");
@@ -555,11 +575,21 @@ export function Dashboard() {
     navigate("/login");
   };
   const [selectedEmail, setSelectedEmail] = useState<Email | null>(null);
+  const [mailViewMode, setMailViewMode] = useState<"split" | "list">(() => {
+    try {
+      const saved = localStorage.getItem("mailflow-mail-view-mode");
+      return saved === "list" ? "list" : "split";
+    } catch {
+      return "split";
+    }
+  });
+  const [threadFullscreen, setThreadFullscreen] = useState(false);
   const [activeFolder, setActiveFolder] = useState<
     "inbox" | "sent" | "drafts" | "trash" | "starred"
   >("inbox");
   const [showSetup, setShowSetup] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showUserPopup, setShowUserPopup] = useState(false);
   const [profilePopupTab, setProfilePopupTab] = useState<"profile" | "emails">("profile");
@@ -657,6 +687,10 @@ export function Dashboard() {
       setMails([]);
       return;
     }
+    if (!isSmtpConfigured) {
+      setMails([]);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
@@ -691,7 +725,7 @@ export function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [accountEmail, currentUser.userId]);
+  }, [accountEmail, currentUser.userId, isSmtpConfigured]);
 
   const resetCompose = () => {
     setComposeTo("");
@@ -885,6 +919,13 @@ export function Dashboard() {
   };
 
   const openComposeWindow = () => {
+    if (!isSmtpConfigured) {
+      setProfilePopupTab("emails");
+      setShowUserPopup(true);
+      setAddEmailOpen(true);
+      setAddEmailError("Add SMTP settings for one email to unlock the platform.");
+      return;
+    }
     setShowCompose(true);
     setComposeMinimized(false);
     setComposeFullscreen(false);
@@ -920,6 +961,13 @@ export function Dashboard() {
     setInlineBody(quotedOriginal);
     setInlineThreadId((selectedEmail.threadId || selectedEmail.id || "").trim());
     setInlineError("");
+  };
+
+  const openMailThread = (email: Email) => {
+    setSelectedEmail(email);
+    if (mailViewMode === "list") {
+      setThreadFullscreen(true);
+    }
   };
 
   const handleForwardEmail = () => {
@@ -1190,6 +1238,20 @@ export function Dashboard() {
   }, [filteredEmails, selectedEmail]);
 
   useEffect(() => {
+    if (mailViewMode !== "list" && threadFullscreen) {
+      setThreadFullscreen(false);
+    }
+  }, [mailViewMode, threadFullscreen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("mailflow-mail-view-mode", mailViewMode);
+    } catch {
+      /* ignore persistence errors */
+    }
+  }, [mailViewMode]);
+
+  useEffect(() => {
     setSelectedMailIds((prev) => prev.filter((id) => filteredEmails.some((mail) => mail.id === id)));
   }, [filteredEmails]);
 
@@ -1254,6 +1316,34 @@ export function Dashboard() {
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="hidden sm:flex items-center rounded-full border border-indigo-100 bg-white/90 p-1">
+            <button
+              type="button"
+              aria-label="Split preview view"
+              title="Split preview view"
+              onClick={() => setMailViewMode("split")}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-full transition ${
+                mailViewMode === "split"
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Columns2 className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="List only view"
+              title="List only view"
+              onClick={() => setMailViewMode("list")}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-full transition ${
+                mailViewMode === "list"
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <List className="size-4" />
+            </button>
+          </div>
           <Button
             variant="ghost"
             size="icon"
@@ -1658,51 +1748,72 @@ export function Dashboard() {
         </div>
       </header>
 
-      <div className="flex-1 flex overflow-hidden p-4 pt-3 gap-3">
+      <div className="relative flex-1 min-h-0 flex overflow-hidden p-4 pt-3 gap-3">
         {/* Sidebar */}
         <AnimatePresence>
-          {sidebarOpen && (
+          {sidebarOpen && !threadFullscreen && (
             <motion.aside
               initial={{ x: -280 }}
               animate={{ x: 0 }}
               exit={{ x: -280 }}
               transition={{ duration: 0.2 }}
-              className="w-64 rounded-2xl border border-white/70 bg-white/80 shadow-[0_30px_60px_-45px_rgba(79,70,229,0.6)] backdrop-blur-xl flex flex-col absolute lg:relative z-10 h-full lg:h-auto"
+              className={`${sidebarCollapsed ? "w-20" : "w-64"} rounded-2xl border border-white/70 bg-white/80 shadow-[0_30px_60px_-45px_rgba(79,70,229,0.6)] backdrop-blur-xl flex flex-col absolute lg:relative z-10 h-full lg:h-auto transition-all duration-200`}
             >
               <div className="p-4">
+                <div className="mb-3 hidden lg:flex justify-end">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-lg hover:bg-indigo-50"
+                    onClick={() => setSidebarCollapsed((prev) => !prev)}
+                    aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                  >
+                    {sidebarCollapsed ? (
+                      <ChevronRight className="w-4 h-4 text-slate-600" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-600 -rotate-90" />
+                    )}
+                  </Button>
+                </div>
                 <Button
-                  className="w-full bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-xl h-12 mb-4 shadow-[0_18px_36px_-20px_rgba(79,70,229,0.95)]"
+                  className={`${sidebarCollapsed ? "w-12 px-0 mx-auto" : "w-full"} bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-xl h-12 mb-4 shadow-[0_18px_36px_-20px_rgba(79,70,229,0.95)]`}
                   onClick={openComposeWindow}
+                  disabled={!isSmtpConfigured}
                 >
-                  <Mail className="w-4 h-4 mr-2" />
-                  Compose
+                  <Mail className={`w-4 h-4 ${sidebarCollapsed ? "" : "mr-2"}`} />
+                  {!sidebarCollapsed ? "Compose" : null}
                 </Button>
 
-                <AccountSwitcher
-                  accounts={connectedSidebarAccounts}
-                  onAddAccount={() => setShowSetup(true)}
-                  onSelectAccount={(account) => {
-                    setSelectedSidebarAccountEmail(account?.email || "");
-                  }}
-                />
+                {!sidebarCollapsed ? (
+                  <AccountSwitcher
+                    accounts={connectedSidebarAccounts}
+                    onAddAccount={() => setShowSetup(true)}
+                    onSelectAccount={(account) => {
+                      setSelectedSidebarAccountEmail(account?.email || "");
+                    }}
+                  />
+                ) : null}
               </div>
 
-              <ScrollArea className="flex-1 px-2">
+              <ScrollArea className={`flex-1 ${sidebarCollapsed ? "px-1.5" : "px-2"}`}>
                 <nav className="space-y-1 py-2">
                   {folders.map((folder) => (
                     <button
                       key={folder.id}
                       onClick={() => setActiveFolder(folder.id)}
-                      className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors ${activeFolder === folder.id
+                      className={`w-full flex items-center ${sidebarCollapsed ? "justify-center" : "gap-3"} px-4 py-3 rounded-xl transition-colors ${activeFolder === folder.id
                         ? "bg-indigo-50 text-indigo-700 border border-indigo-100"
                         : "text-slate-700 hover:bg-indigo-50/60"
                         }`}
+                      title={sidebarCollapsed ? folder.label : undefined}
                     >
                       <folder.icon className="w-5 h-5" />
-                      <span className="flex-1 text-left text-sm font-medium">
-                        {folder.label}
-                      </span>
-                      {folder.count > 0 && (
+                      {!sidebarCollapsed ? (
+                        <span className="flex-1 text-left text-sm font-medium">
+                          {folder.label}
+                        </span>
+                      ) : null}
+                      {!sidebarCollapsed && folder.count > 0 && (
                         <span className="text-xs font-medium text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
                           {folder.count}
                         </span>
@@ -1716,22 +1827,27 @@ export function Dashboard() {
               <div className="p-4 border-t border-indigo-100/80">
                 <Button
                   variant="outline"
-                  className="mb-3 h-11 w-full rounded-xl border-2 border-red-500 bg-white text-red-600 hover:bg-red-50 hover:border-red-600 hover:text-red-700"
+                  className={`${sidebarCollapsed ? "mb-3 h-11 w-12 px-0 mx-auto" : "mb-3 h-11 w-full"} rounded-xl border-2 border-red-500 bg-white text-red-600 hover:bg-red-50 hover:border-red-600 hover:text-red-700`}
                   onClick={handleLogout}
                 >
-                  <LogOut className="mr-2 h-4 w-4" />
-                  Logout
+                  <LogOut className={`${sidebarCollapsed ? "" : "mr-2"} h-4 w-4`} />
+                  {!sidebarCollapsed ? "Logout" : null}
                 </Button>
-                <AdBanner />
+                {!sidebarCollapsed ? <AdBanner /> : null}
               </div>
             </motion.aside>
           )}
         </AnimatePresence>
 
         {/* Email List */}
-        <div className="w-96 rounded-2xl border border-white/70 flex flex-col bg-white/80 backdrop-blur-xl shadow-[0_28px_58px_-44px_rgba(79,70,229,0.58)]">
+        {!threadFullscreen ? (
+        <div
+          className={`min-h-0 rounded-2xl border border-white/70 flex flex-col bg-white/85 backdrop-blur-xl shadow-[0_28px_58px_-44px_rgba(79,70,229,0.58)] ${
+            mailViewMode === "list" ? "flex-1" : "w-96"
+          }`}
+        >
           <div className="h-14 border-b border-indigo-100/70 flex items-center justify-between px-4">
-            <h2 className="font-semibold text-gray-900">
+            <h2 className="font-semibold tracking-tight text-gray-900">
               {folders.find((f) => f.id === activeFolder)?.label}
             </h2>
             <div className="flex items-center gap-1">
@@ -1753,25 +1869,38 @@ export function Dashboard() {
             </div>
           </div>
 
-          <ScrollArea className="flex-1">
+          <ScrollArea className="flex-1 min-h-0">
             {filteredEmails.length === 0 ? (
               <EmptyState folder={activeFolder} />
             ) : (
-              <div className="divide-y divide-indigo-100/70">
+              <div className="space-y-2 p-2">
                 {filteredEmails.map((email) => (
+                  (() => {
+                    const previewRecipient =
+                      String(email.to || "")
+                        .split(/[;,]/)
+                        .map((part) => part.trim())
+                        .filter(Boolean)[0] || "";
+                    const isSentLike = email.folder === "sent" || activeFolder === "sent";
+                    const previewName = isSentLike
+                      ? previewRecipient || "No recipient"
+                      : email.from.name;
+                    const avatarSeed = (previewName || email.from.email || "?").trim();
+                    return (
                   <motion.button
                     key={email.id}
-                    onClick={() => setSelectedEmail(email)}
+                    onClick={() => openMailThread(email)}
                     whileHover={{ backgroundColor: "#F5F4FF" }}
-                    className={`w-full px-4 py-4 text-left transition-colors ${selectedEmail?.id === email.id
-                      ? "bg-indigo-50/70 border-l-2 border-indigo-600"
-                      : ""
-                      }`}
+                    className={`w-full rounded-xl border px-3.5 py-3.5 text-left transition-colors ${
+                      selectedEmail?.id === email.id
+                        ? "border-indigo-200 bg-indigo-50/80 shadow-[0_14px_30px_-24px_rgba(79,70,229,0.65)]"
+                        : "border-transparent bg-white/70 hover:border-indigo-100"
+                    }`}
                   >
                     <div className="flex items-start gap-3">
                       <input
                         type="checkbox"
-                        className="mt-1"
+                        className="mt-1 accent-indigo-600"
                         checked={selectedMailIds.includes(email.id)}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -1784,18 +1913,18 @@ export function Dashboard() {
                         onClick={(e) => e.stopPropagation()}
                         aria-label={`Select ${email.subject}`}
                       />
-                      <div className="w-10 h-10 bg-gradient-to-br from-indigo-100 to-violet-200 rounded-full flex items-center justify-center text-indigo-700 font-semibold text-sm flex-shrink-0">
-                        {email.from.name[0]}
+                      <div className="w-10 h-10 bg-gradient-to-br from-indigo-100 to-violet-200 rounded-full flex items-center justify-center text-indigo-700 font-semibold text-sm flex-shrink-0 shadow-sm">
+                        {(avatarSeed[0] || "?").toUpperCase()}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center justify-between mb-1.5">
                           <span
                             className={`text-sm truncate ${!email.read
-                              ? "font-semibold text-gray-900"
+                              ? "font-semibold text-slate-900"
                               : "font-medium text-slate-700"
                               }`}
                           >
-                            {email.from.name}
+                            {previewName}
                           </span>
                           <span className="text-xs text-slate-500 ml-2 flex-shrink-0">
                             {formatTime(email.timestamp)}
@@ -1803,13 +1932,13 @@ export function Dashboard() {
                         </div>
                         <div
                           className={`text-sm mb-1 truncate ${!email.read
-                            ? "font-medium text-gray-900"
+                            ? "font-semibold text-gray-900"
                             : "text-slate-700"
                             }`}
                         >
                           {email.subject}
                         </div>
-                        <div className="text-sm text-slate-600 truncate">
+                        <div className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
                           {email.preview}
                         </div>
                         {email.labels && email.labels.length > 0 && (
@@ -1825,27 +1954,47 @@ export function Dashboard() {
                           </div>
                         )}
                       </div>
-                      {email.starred && (
-                        <Star className="w-4 h-4 text-amber-500 fill-amber-500 flex-shrink-0" />
-                      )}
+                      <div className="mt-0.5 flex flex-col items-center gap-2">
+                        {!email.read ? (
+                          <span className="h-2 w-2 rounded-full bg-indigo-500" />
+                        ) : null}
+                        {email.starred ? (
+                          <Star className="w-4 h-4 text-amber-500 fill-amber-500 flex-shrink-0" />
+                        ) : null}
+                      </div>
                     </div>
                   </motion.button>
+                    );
+                  })()
                 ))}
               </div>
             )}
           </ScrollArea>
         </div>
+        ) : null}
 
         {/* Reading Pane */}
-        <div className="flex-1 flex flex-col rounded-2xl border border-white/70 bg-white/82 backdrop-blur-xl shadow-[0_32px_70px_-52px_rgba(79,70,229,0.62)]">
+        {(mailViewMode === "split" || threadFullscreen) ? (
+        <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-white/70 bg-white/88 backdrop-blur-xl shadow-[0_32px_70px_-52px_rgba(79,70,229,0.62)]">
           {!selectedEmail ? (
             <div className="flex-1 flex items-center justify-center">
               <EmptyState folder="inbox" noEmails={false} />
             </div>
           ) : (
             <>
-              <div className="h-14 border-b border-indigo-100/70 flex items-center justify-between px-6">
+              <div className="h-14 border-b border-indigo-100/70 bg-gradient-to-r from-white to-indigo-50/30 flex items-center justify-between px-6">
                 <div className="flex items-center gap-2">
+                  {threadFullscreen ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 rounded-lg border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                      onClick={() => setThreadFullscreen(false)}
+                    >
+                      <ArrowLeft className="mr-1 h-4 w-4" />
+                      Back to list
+                    </Button>
+                  ) : null}
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1927,9 +2076,9 @@ export function Dashboard() {
                 </div>
               </div>
 
-              <ScrollArea className="flex-1">
+              <ScrollArea className="flex-1 min-h-0">
                 <div className="max-w-3xl mx-auto py-8 px-6">
-                  <h1 className="text-3xl font-semibold text-slate-900 mb-2">
+                  <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-slate-900 mb-2">
                     {selectedEmail.subject}
                   </h1>
                   <p className="text-sm text-slate-500 mb-6">
@@ -1941,10 +2090,10 @@ export function Dashboard() {
                     {selectedThreadEmails.map((threadEmail) => (
                       <div
                         key={threadEmail.id}
-                        className="rounded-2xl border border-indigo-100/80 bg-white/80 px-4 py-5"
+                        className="rounded-2xl border border-indigo-100/80 bg-white px-5 py-5 shadow-[0_18px_36px_-28px_rgba(79,70,229,0.45)]"
                       >
                         <div className="flex items-start gap-4 mb-4 pb-4 border-b border-indigo-100/70">
-                          <div className="w-12 h-12 bg-gradient-to-br from-indigo-100 to-violet-200 rounded-full flex items-center justify-center text-indigo-700 font-semibold">
+                          <div className="w-12 h-12 bg-gradient-to-br from-indigo-100 to-violet-200 rounded-full flex items-center justify-center text-indigo-700 font-semibold shadow-sm">
                             {threadEmail.from.name[0]}
                           </div>
                           <div className="flex-1">
@@ -1975,7 +2124,7 @@ export function Dashboard() {
                               ) : null}
                             </div>
                           </div>
-                          <div className="text-sm text-slate-500">
+                          <div className="text-xs md:text-sm text-slate-500">
                             {threadEmail.timestamp.toLocaleString("en-US", {
                               month: "short",
                               day: "numeric",
@@ -1986,7 +2135,7 @@ export function Dashboard() {
                         </div>
 
                         <div className="prose prose-slate max-w-none">
-                          <div className="whitespace-pre-wrap text-slate-800 leading-relaxed">
+                          <div className="whitespace-pre-wrap text-slate-800 leading-7">
                             {threadEmail.body}
                           </div>
                         </div>
@@ -2087,7 +2236,40 @@ export function Dashboard() {
             </>
           )}
         </div>
+        ) : null}
       </div>
+
+      {!isSmtpConfigured ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-3xl border border-indigo-200 bg-white p-6 shadow-[0_30px_80px_-50px_rgba(79,70,229,0.78)] sm:p-8">
+            <div className="mx-auto mb-5 h-36 w-52">
+              <ImageWithFallback
+                src={smtpSetupRequiredIllustration}
+                alt="SMTP setup required"
+                className="h-full w-full object-contain"
+              />
+            </div>
+            <div className="space-y-2 text-center">
+              <h3 className="text-lg font-semibold text-slate-900">SMTP setup required</h3>
+              <p className="text-sm text-slate-600">
+                Add SMTP credentials for at least one email account to start using the platform.
+              </p>
+            </div>
+            <Button
+              type="button"
+              className="mt-6 w-full rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
+              onClick={() => {
+                setProfilePopupTab("emails");
+                setShowUserPopup(true);
+                setAddEmailOpen(true);
+                setAddEmailError("");
+              }}
+            >
+              Add SMTP Email
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {showCompose ? (
         <div

@@ -16,18 +16,18 @@ export function AdBanner() {
       </button>
       
       <div className="pr-6">
-        <div className="text-xs text-slate-600 font-medium mb-1">
+        <div className="text-[10px] text-slate-600 font-medium mb-1">
           SPONSORED
         </div>
-        <h4 className="text-sm font-semibold text-gray-900 mb-1">
+        <h4 className="text-xs font-semibold text-gray-900 mb-1">
           Upgrade to Pro
         </h4>
-        <p className="text-xs text-gray-700 mb-3 leading-relaxed">
-          Get unlimited accounts and remove ads. Starting at $9/month.
+        <p className="text-[11px] text-gray-700 mb-3 leading-relaxed">
+          Get unlimited accounts and remove ads.
         </p>
         <a
-          href="#"
-          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900"
+          href="/#pricing"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 hover:text-slate-900"
         >
           Learn More
           <ExternalLink className="w-3 h-3" />
